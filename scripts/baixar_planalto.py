@@ -230,12 +230,16 @@ def urls_planalto_norma(pasta, numero, data):
         return []
     rels = []
     if pasta == "leis-ordinarias":
+        # o servidor às vezes distingue maiúsculas (L/l, Del/del): os dois são tentados
         if ano >= 2004:
-            rels.append(f"{_ato(ano)}/{ano}/lei/l{n}.htm")
+            rels += [f"{_ato(ano)}/{ano}/lei/l{n}.htm", f"{_ato(ano)}/{ano}/lei/L{n}.htm"]
         elif ano >= 2001:
-            rels.append(f"leis/{ano}/l{n}.htm")
+            rels += [f"leis/{ano}/l{n}.htm", f"leis/LEIS_{ano}/L{n}.htm", f"leis/LEIS_{ano}/l{n}.htm"]
+        elif ano >= 1995:
+            rels += [f"leis/l{n}.htm", f"leis/L{n}.htm"]
         elif ano >= 1970:
-            rels.append(f"leis/l{n}.htm")
+            pasta_epoca = "1989_1994" if ano >= 1989 else ("1980-1988" if ano >= 1980 else "1970-1979")
+            rels += [f"leis/l{n}.htm", f"leis/{pasta_epoca}/L{n}.htm", f"leis/{pasta_epoca}/l{n}.htm"]
         elif ano >= 1950:
             rels += [f"leis/1950-1969/l{n}.htm", f"leis/l{n}.htm"]
         elif ano >= 1930:
@@ -246,10 +250,10 @@ def urls_planalto_norma(pasta, numero, data):
         rels.append("leis/lcp/lcp01-62.htm" if n == "1" and ano == 1962 else f"leis/lcp/lcp{n}.htm")
     elif pasta == "decretos-lei":
         if ano >= 1965:
-            rels.append(f"decreto-lei/del{n}.htm")
+            rels += [f"decreto-lei/del{n}.htm", f"decreto-lei/1965-1988/Del{n}.htm", f"decreto-lei/1965-1988/del{n}.htm"]
         else:
-            rels += [f"decreto-lei/1937-1946/del{n}.htm", f"decreto-lei/del{n}.htm",
-                     f"decreto-lei/1937-1946/del{base.zfill(4)}.htm", f"decreto-lei/del{base.zfill(4)}.htm"]
+            rels += [f"decreto-lei/1937-1946/Del{n}.htm", f"decreto-lei/1937-1946/del{n}.htm", f"decreto-lei/del{n}.htm",
+                     f"decreto-lei/1937-1946/Del{base.zfill(4)}.htm", f"decreto-lei/del{base.zfill(4)}.htm"]
     elif pasta == "decretos":
         if ano >= 2004:
             rels.append(f"{_ato(ano)}/{ano}/decreto/d{n}.htm")
@@ -263,7 +267,7 @@ def urls_planalto_norma(pasta, numero, data):
             rels += [f"decreto/1930-1949/d{n}.htm", f"decreto/antigos/d{n}.htm"]
     elif pasta == "medidas-provisorias":
         if ano >= 2004:
-            rels.append(f"{_ato(ano)}/{ano}/mpv/mpv{base}.htm")
+            rels += [f"{_ato(ano)}/{ano}/mpv/mpv{base}.htm", f"{_ato(ano)}/{ano}/Mpv/{base}.htm"]
         elif ano >= 2001:
             rels += [f"mpv/{ano}/{n}.htm", f"mpv/{n}.htm", f"mpv/antigas_{ano}/{n}.htm"]
         else:

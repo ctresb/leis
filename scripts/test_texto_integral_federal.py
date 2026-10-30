@@ -168,6 +168,24 @@ class TextoIntegral(unittest.TestCase):
             self.assertIn('retificação', detalhe['motivo'])
             self.assertFalse(Path(info['md']).exists())
 
+    def test_revogacao_de_paragrafo_nao_e_revogacao_da_norma(self):
+        import recuperar_integral_federal as r
+        self.assertFalse(r.planalto_indica_revogacao('LEI COMPLEMENTAR Nº 214 Art. 1º Fica instituído. § 8º (Revogado pela Lei Complementar nº 227, de 2026)'))
+        self.assertTrue(r.planalto_indica_revogacao('LEI Nº 1 (Revogada pela Lei nº 2, de 2000) Art. 1º Fica instituído.'))
+
+    def test_brasao_do_planalto_nao_e_conteudo(self):
+        import recuperar_integral_federal as r
+        html = '<td><img SRC="../Decreto/Image4.gif" WIDTH="76" HEIGHT="82"><img src="http://x/img/brasao.png"></td><img src="anexo.png" width="300">'
+        self.assertEqual(r.sem_brasao(html), '<td></td><img src="anexo.png" width="300">')
+
+    def test_enderecos_planalto_por_tipo_e_epoca(self):
+        from baixar_planalto import urls_planalto_norma, BASE
+        self.assertEqual(urls_planalto_norma('leis-ordinarias', '14133', '2021-04-01')[0], BASE + '_ato2019-2022/2021/lei/l14133.htm')
+        self.assertIn(BASE + 'leis/1989_1994/L8382.htm', urls_planalto_norma('leis-ordinarias', '8382', '1991-12-30'))
+        self.assertIn(BASE + 'leis/LEIS_2001/L10171.htm', urls_planalto_norma('leis-ordinarias', '10171', '2001-01-05'))
+        self.assertIn(BASE + 'decreto-lei/1937-1946/Del9202.htm', urls_planalto_norma('decretos-lei', '9202', '1946-04-26'))
+        self.assertIn(BASE + '_ato2004-2006/2006/Mpv/304.htm', urls_planalto_norma('medidas-provisorias', '304', '2006-06-29'))
+
     def test_comando_sem_artigos_exige_revisao(self):
         self.assertIsNotNone(f.motivo_texto_parcial_decreto('DEC-n', 'O PRESIDENTE faz públicos os depósitos.\n\nRio de Janeiro.'))
 

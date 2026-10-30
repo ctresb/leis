@@ -121,8 +121,12 @@ def clausula_final(corpo):
     return bool(re.search(r"entra(?:rá)?\s+em\s+vigor|vigorar[áa]|vig[êe]ncia|revoga(?:m|-se|das)", fim, re.I))
 
 
-def avaliar(corpo, campos, artigos_antes, pasta):
-    """Gate do candidato; devolve (motivo de recusa ou None, artigos)."""
+def avaliar(corpo, campos, artigos_antes, pasta, contar_tachados=False):
+    """Gate do candidato; devolve (motivo de recusa ou None, artigos).
+
+    `contar_tachados`: no compilado, artigo revogado continua presente, mas tachado (~~); para
+    comparar com a publicação original ele conta.
+    """
     if not corpo or not corpo.strip():
         return "corpo vazio", None
     if "\x00" in corpo:
@@ -130,7 +134,7 @@ def avaliar(corpo, campos, artigos_antes, pasta):
     parcial = bf.motivo_texto_parcial(corpo)
     if parcial:
         return parcial, None
-    art = bf.artigos_proprios(corpo)
+    art = bf.artigos_proprios(corpo.replace("~~", "") if contar_tachados else corpo)
     if art["distintos"] <= artigos_antes or art["distintos"] == 0:
         return f"artigos próprios {art['distintos']} não superam os {artigos_antes} do arquivo atual", art
     if epigrafe_confere(campos, corpo) is False:
@@ -144,11 +148,28 @@ def avaliar(corpo, campos, artigos_antes, pasta):
     return None, art
 
 
+def sem_brasao(html):
+    """Tira o brasão da República do cabeçalho do Planalto: brasao.png, brastra.gif ou o Image4.gif
+    das páginas de 2008–2010, sempre com 76 × 82 px. Não é conteúdo da norma."""
+    html = re.sub(r"<img\b[^>]*(?:brasao|brastra)[^>]*>", "", html, flags=re.I)
+    return re.sub(r"<img\b(?=[^>]*\bwidth=[\"']?76\b)(?=[^>]*\bheight=[\"']?82\b)[^>]*>", "", html, flags=re.I)
+
+
+def planalto_indica_revogacao(texto):
+    r"""«(Revogada pela Lei…)» no cabeçalho, antes do art. 1º, marca a norma inteira como revogada.
+
+    «1(?!\d)» e não «1\b»: em «Art. 1º» o º conta como letra para o \b, o corte não acontecia e
+    qualquer «(Revogado pela Lei…)» de um parágrafo passava por revogação da norma.
+    """
+    cabeca = re.split(r"\bArt(?:igo)?\.?\s*1(?!\d)", texto, maxsplit=1, flags=re.I)[0]
+    return re.search(r"Revogad[oa]\s+pel[oa]\s+(?:Decreto|Lei|Medida)", cabeca, re.I) is not None
+
+
 def gate_visual(pasta, html_texto, corpo):
     if pasta != "decretos":
         return None
     # o brasão do Planalto no topo da página não é conteúdo da norma
-    html_texto = re.sub(r"<img\b[^>]*(?:brasao|brastra)[^>]*>", "", html_texto, flags=re.I)
+    html_texto = sem_brasao(html_texto)
     parsed = Visivel()
     parsed.feed(html_texto)
     ausente = anexo_proprio_ausente(corpo, parsed)
@@ -221,7 +242,7 @@ def tentar_normas(path, campos, meta, artigos_antes, pasta, tentativas):
     return None
 
 
-def tentar_planalto(path, campos, artigos_antes, pasta, planalto, tentativas):
+def tentar_planalto(path, campos, artigos_antes, pasta, planalto, tentativas, contar_tachados=False):
     for url in urls_planalto_norma(pasta, campos.get("numero", ""), campos.get("data", "")):
         cache = os.path.join(RAIZ, "federal", "_fonte", "planalto-pendencias", sha(url.encode()) + ".html.gz")
         if os.path.exists(cache):
@@ -235,13 +256,12 @@ def tentar_planalto(path, campos, artigos_antes, pasta, planalto, tentativas):
         html = decodificar(bruto, ct)
         html = re.sub(r"<(?:style|script)\b[^>]*>.*?</(?:style|script)>", "", html, flags=re.I | re.S)
         # o brasão da República no cabeçalho da página não é conteúdo da norma
-        html = re.sub(r"<img\b[^>]*(?:brasao|brastra)[^>]*>", "", html, flags=re.I)
+        html = sem_brasao(html)
         texto = unescape(re.sub(r"<[^>]+>", " ", html))
         if not identidade_no_texto(texto, campos.get("numero", ""), campos.get("data", "")):
             tentativas.append({"fonte": "Planalto", "url": url, "motivo": "número/data do título não conferem no texto"})
             continue
-        cabeca = re.split(r"\bArt(?:igo)?\.?\s*1\b", texto, maxsplit=1, flags=re.I)[0]
-        if re.search(r"Revogad[oa]\s+pel[oa]\s+(?:Decreto|Lei|Medida)", cabeca, re.I):
+        if planalto_indica_revogacao(texto):
             tentativas.append({"fonte": "Planalto", "url": url,
                                "motivo": "Planalto indica revogação; acervo marca vigente — exige revisão"})
             continue
@@ -250,13 +270,13 @@ def tentar_planalto(path, campos, artigos_antes, pasta, planalto, tentativas):
         except ValueError as e:  # html2md recusa elemento visual dentro de tabela
             tentativas.append({"fonte": "Planalto", "url": url, "motivo": "conversão recusada: " + str(e)[:150]})
             continue
-        recusa, art = avaliar(corpo, campos, artigos_antes, pasta)
+        recusa, art = avaliar(corpo, campos, artigos_antes, pasta, contar_tachados)
         if not recusa:
             recusa = gate_visual(pasta, html, corpo)
         if recusa:
             tentativas.append({"fonte": "Planalto", "url": url, "motivo": recusa, "artigos": art and art["distintos"]})
             continue
-        gravar_bruto(caminho_fonte(path), bruto)
+        gravar_bruto(caminho_fonte(path, ".planalto.html.gz"), bruto)
         return {"fonte": "Planalto compilado", "versao_texto": "compilada (texto vigente)", "url_texto": url,
                 "url_fonte": url, "corpo": corpo, "artigos": art, "sha256_fonte": sha(bruto)}
     return None
@@ -346,6 +366,67 @@ def processar(reg, planalto, data_lote, aplicar):
     return resultado
 
 
+TIPOS_1B = ("leis-ordinarias", "leis-complementares", "leis-delegadas", "decretos-lei", "medidas-provisorias")
+
+
+def fase_1b(rec, planalto, data_lote, aplicar):
+    """Leis, decretos-lei e MPs recuperados pelo Original: regrava pelo compilado do Planalto.
+
+    Mesmos critérios de aceite, exigindo artigos (tachados incluídos) >= os do Original. Onde o
+    Planalto falha, o Original fica e o motivo é anotado. A versão Original vai para o mesmo
+    histórico antes da troca.
+    """
+    path = os.path.join(RAIZ, rec["path"])
+    bruto = open(path, "rb").read().replace(b"\r\n", b"\n")
+    texto = bruto.decode("utf-8")
+    campos, corpo = ler(path, texto)
+    corpo = corpo_sem_titulo(corpo)
+    corpo = re.split(r"\n> Nota do acervo \(", corpo)[0]
+    art_orig = bf.artigos_proprios(corpo)["distintos"]
+    tentativas = []
+    achado = tentar_planalto(path, campos, art_orig - 1, rec["path"].split("/")[1], planalto, tentativas,
+                             contar_tachados=True)
+    if not achado:
+        motivo = "; ".join(sorted({t.get("motivo") or f"HTTP {t.get('http')}" for t in tentativas})) or "sem endereço Planalto"
+        return {**rec, "artigos_original": art_orig, "planalto_1b": "mantido Original", "motivo_planalto_1b": motivo,
+                "tentativas_planalto_1b": tentativas}
+    cab, _ = texto[4:].split("\n---\n", 1)
+    cab = re.sub(r"^versao_texto: .*$", lambda _: "versao_texto: " + yaml(achado["versao_texto"]), cab, flags=re.M)
+    cab = re.sub(r"^fonte: .*$", lambda _: "fonte: " + yaml(achado["url_fonte"]), cab, flags=re.M)
+    cab = re.sub(r"^baixado_em: .*$", "baixado_em: " + data_lote, cab, flags=re.M)
+    historico = rec["historico"]
+    tachado = " e as redações alteradas ou revogadas tachadas" if "~~" in achado["corpo"] else ""
+    nota = (f"> Nota do acervo ({data_lote}): texto compilado do Planalto, com as alterações posteriores "
+            f"embutidas{tachado}. A transcrição anterior deste arquivo trazia só {DESCRICAO[rec['classe_antes']]}, "
+            f"sem o corpo da norma; ela e a versão intermediária desta recuperação, pela publicação original no DOU "
+            f"(normas.leg.br), estão preservadas, byte a byte, em `{historico}`.")
+    novo = ("---\n" + cab + "\n---\n" + f"# {campos['titulo']}\n\n" + achado["corpo"].rstrip("\n")
+            + "\n\n" + nota + "\n").encode("utf-8")
+    art = achado["artigos"]
+    novo_rec = {**rec, "fonte": achado["fonte"], "versao_texto": achado["versao_texto"], "url_texto": achado["url_texto"],
+                "fonte_md": achado["url_fonte"], "sha256_fonte": achado["sha256_fonte"],
+                "artigos_original": art_orig, "fonte_anterior": "normas.leg.br Original",
+                "sha256_original": sha(bruto), "artigos_depois": art["distintos"], "sequencia_depois": art["sequencia"],
+                "rotulos_depois": art["rotulos"], "bytes_depois": len(novo), "sha256_depois": sha(novo),
+                "epigrafe_confere": epigrafe_confere(campos, achado["corpo"]),
+                "clausula_final": clausula_final(achado["corpo"]), "planalto_1b": "regravada"}
+    novo_rec.pop("motivo_planalto_1b", None)
+    novo_rec.pop("tentativas_planalto_1b", None)
+    if aplicar:
+        with open(os.path.join(RAIZ, historico), "ab") as f:
+            linha = {"path": rec["path"], "sha256_md_anterior": sha(bruto), "sha256_md_novo": sha(novo),
+                     "motivo": "versão pela publicação original (normas.leg.br), substituída pelo compilado do Planalto",
+                     "fonte_nova": achado["url_texto"], "md_historico_utf8": texto}
+            f.write(gzip.compress((json.dumps(linha, ensure_ascii=False) + "\n").encode("utf-8"), mtime=0))
+            f.flush()
+            os.fsync(f.fileno())
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(novo)
+        os.replace(tmp, path)
+    return novo_rec
+
+
 def carregar_estado(path):
     estado = {}
     if os.path.exists(path):
@@ -392,7 +473,8 @@ def relatorio(estado, destino, data_lote, alvos_censo=None):
         "recuperadas": [{k: r.get(k) for k in ("path", "fonte", "versao_texto", "fonte_md", "url_texto", "artigos_antes",
                                                  "artigos_depois", "sequencia_depois", "bytes_antes", "bytes_depois", "sha256_antes",
                                                  "sha256_depois", "classe_antes", "epigrafe_confere", "clausula_final",
-                                                 "historico")} | {"anexo_so_marcador": anexo_so_marcador(r["path"])}
+                                                 "historico", "fonte_anterior", "artigos_original", "planalto_1b",
+                                                 "motivo_planalto_1b")} | {"anexo_so_marcador": anexo_so_marcador(r["path"])}
                         for r in rec],
         "pendentes": [{k: r.get(k) for k in ("path", "classe_antes", "artigos_antes", "motivo", "tentativas")} for r in pend],
     }
@@ -414,6 +496,8 @@ def main():
     ap.add_argument("--aplicar", action="store_true")
     ap.add_argument("--refazer-pendentes", action="store_true")
     ap.add_argument("--relatorio", action="store_true")
+    ap.add_argument("--fase-1b", action="store_true",
+                    help="regrava pelo compilado do Planalto as leis, decretos-lei e MPs recuperadas pelo Original")
     a = ap.parse_args()
     if not 0 < a.rps <= 4 or not 0 < a.rps_planalto <= 4:
         ap.error("rps deve estar entre 0 e 4")
@@ -427,6 +511,36 @@ def main():
     censo = json.load(open(a.censo or os.path.join(RAIZ, "scripts", "dados", f"censo-integral-federal-{a.data}.json"), encoding="utf-8"))
     alvos_censo = {r["path"] for r in censo["arquivos"] if r["classe"] in ALVO}
     if a.relatorio:
+        s = relatorio(estado, destino, a.data, alvos_censo)
+        print(json.dumps({"por_tipo": s["por_tipo"], "por_fonte": s["por_fonte"]}, ensure_ascii=False))
+        return 0
+    if a.fase_1b:
+        recs = [r for r in estado.values() if r["estado"] == "recuperada" and r.get("fonte") == "normas.leg.br Original"
+                and r["path"].split("/")[1] in TIPOS_1B
+                and (a.refazer_pendentes or r.get("planalto_1b") != "mantido Original")]
+        if a.caminhos:
+            recs = [r for r in recs if r["path"] in set(a.caminhos.split(","))]
+        recs.sort(key=lambda r: (r["classe_antes"] != "veto_parcial", r["path"]))
+        print(f"{len(recs)} alvos da fase 1b", flush=True)
+        cont = {}
+        with open(arq_estado, "a", encoding="utf-8") as log:
+            for n, rec in enumerate(recs, 1):
+                try:
+                    r = fase_1b(rec, planalto, a.data, a.aplicar)
+                except Recusa as e:
+                    print("PARADA: fonte recusou acesso —", e, flush=True)
+                    break
+                except Exception as e:  # erro de uma norma não derruba o lote; o Original fica
+                    r = {**rec, "planalto_1b": "mantido Original",
+                         "motivo_planalto_1b": f"erro: {type(e).__name__}: {str(e)[:200]}"}
+                if a.aplicar:
+                    log.write(json.dumps(r, ensure_ascii=False) + "\n")
+                    log.flush()
+                    estado[r["path"]] = r
+                cont[r["planalto_1b"]] = cont.get(r["planalto_1b"], 0) + 1
+                print(f"{n}/{len(recs)} {r['planalto_1b']:16} {r.get('artigos_original')}->{r.get('artigos_depois')} "
+                      f"{(r.get('motivo_planalto_1b') or '')[:80]:80} {r['path']}", flush=True)
+        print("FIM", cont, flush=True)
         s = relatorio(estado, destino, a.data, alvos_censo)
         print(json.dumps({"por_tipo": s["por_tipo"], "por_fonte": s["por_fonte"]}, ensure_ascii=False))
         return 0
