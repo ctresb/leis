@@ -208,6 +208,73 @@ def extrair_anexos(html, url, rede):
     return "\n\n".join(partes), fontes, usou_ocr
 
 
+def _ato(ano):
+    """Pasta quadrienal do Planalto a partir de 2004: _ato2004-2006, _ato2007-2010, …"""
+    if ano <= 2006:
+        return "_ato2004-2006"
+    inicio = ((ano - 2003) // 4) * 4 + 2003
+    return f"_ato{inicio}-{inicio + 3}"
+
+
+def urls_planalto_norma(pasta, numero, data):
+    """Endereços prováveis do texto compilado da norma no Planalto, do mais ao menos provável.
+
+    O ccivil_03 não tem um padrão único: muda por tipo e por época (conferido com exemplos reais
+    em 2026-10-30 — L14133, l9609, del2451, d6514, antigos/d59566, mpv1010, emc18, lcp123). Quem
+    chama tenta em ordem e confere a identidade (número e data) no próprio texto.
+    """
+    ano = int(data[:4])
+    n = str(numero).split("-")[0] if pasta != "medidas-provisorias" else str(numero)
+    base = str(numero).split("-")[0]
+    if not base.isdigit():
+        return []
+    rels = []
+    if pasta == "leis-ordinarias":
+        if ano >= 2004:
+            rels.append(f"{_ato(ano)}/{ano}/lei/l{n}.htm")
+        elif ano >= 2001:
+            rels.append(f"leis/{ano}/l{n}.htm")
+        elif ano >= 1970:
+            rels.append(f"leis/l{n}.htm")
+        elif ano >= 1950:
+            rels += [f"leis/1950-1969/l{n}.htm", f"leis/l{n}.htm"]
+        elif ano >= 1930:
+            rels += [f"leis/1930-1949/l{base.zfill(4)}.htm", f"leis/1930-1949/l{n}.htm"]
+        else:
+            rels += [f"leis/1901-1929/l{n}.htm", f"leis/l{n}.htm"]
+    elif pasta == "leis-complementares":
+        rels.append("leis/lcp/lcp01-62.htm" if n == "1" and ano == 1962 else f"leis/lcp/lcp{n}.htm")
+    elif pasta == "decretos-lei":
+        if ano >= 1965:
+            rels.append(f"decreto-lei/del{n}.htm")
+        else:
+            rels += [f"decreto-lei/1937-1946/del{n}.htm", f"decreto-lei/del{n}.htm",
+                     f"decreto-lei/1937-1946/del{base.zfill(4)}.htm", f"decreto-lei/del{base.zfill(4)}.htm"]
+    elif pasta == "decretos":
+        if ano >= 2004:
+            rels.append(f"{_ato(ano)}/{ano}/decreto/d{n}.htm")
+        elif ano >= 2001:
+            rels.append(f"decreto/{ano}/d{n}.htm")
+        elif ano >= 1990:
+            rels += [f"decreto/d{n}.htm", f"decreto/antigos/d{n}.htm"]
+        elif ano >= 1950:
+            rels += [f"decreto/antigos/d{n}.htm", f"decreto/1950-1969/d{n}.htm", f"decreto/d{n}.htm"]
+        else:
+            rels += [f"decreto/1930-1949/d{n}.htm", f"decreto/antigos/d{n}.htm"]
+    elif pasta == "medidas-provisorias":
+        if ano >= 2004:
+            rels.append(f"{_ato(ano)}/{ano}/mpv/mpv{base}.htm")
+        elif ano >= 2001:
+            rels += [f"mpv/{ano}/{n}.htm", f"mpv/{n}.htm", f"mpv/antigas_{ano}/{n}.htm"]
+        else:
+            rels += [f"mpv/antigas/{n}.htm", f"mpv/{n}.htm"]
+    elif pasta == "emendas-constitucionais":
+        rels.append(f"constituicao/emendas/emc/emc{n}.htm")
+    elif pasta == "leis-delegadas":
+        rels.append(f"leis/ldl/ldl{n}.htm")
+    return [BASE + r for r in rels]
+
+
 def complementar_pendencias(rps, maximo=0, tipos=None):
     import hashlib
     import unicodedata
