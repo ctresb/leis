@@ -169,11 +169,58 @@ def guardar_limites(slug, limites):
     os.replace(destino + ".tmp", destino)
 
 
+# O calendário responde com este "erro", em JSON e HTTP 200, a todo dia sem edição: fins de
+# semana, feriados e os anos antes de a associação começar a publicar. Das 2.505 linhas de
+# municipais/_calendario_falhas.jsonl (11/12/2026), 2.504 eram esta resposta, 1.197 delas em fim
+# de semana; a outra era um timeout. Falha de rede ou HTTP 5xx chega com outro texto.
+CALENDARIO_SEM_EDICAO = "Ocorreu um erro inesperado!"
+
+
+def sem_edicao(resultado):
+    """Se a resposta do calendário quer dizer "não houve edição neste dia", e não uma falha."""
+    return resultado.get("error") == CALENDARIO_SEM_EDICAO
+
+
+def dia_de_sondagem(ano, mes):
+    """O primeiro dia útil a partir do dia 15: fim de semana nunca tem edição e daria falso vazio."""
+    dia = dt.date(ano, mes, 15)
+    while dia.weekday() >= 5:
+        dia += dt.timedelta(days=1)
+    return dia
+
+
+def inicio_sondado(primeiro_ano, consultar, hoje, folga_meses=2):
+    """Acha o mês da primeira edição consultando um dia por mês, em vez de todos os dias.
+
+    O `select` do calendário lista anos desde 2009 para todas as associações, mesmo as que só
+    começaram a publicar em 2011 ou 2012. Sem esta sondagem, o histórico consulta dia a dia
+    anos inteiros sem edição. `consultar(dia)` devolve a resposta do calendário. Uma resposta
+    com erro torna a sondagem inconclusiva (None), e o chamador volta ao limite do `select`.
+    A folga de meses cobre um dia de sondagem que caia num feriado.
+    """
+    for ano in range(primeiro_ano, hoje.year + 1):
+        for mes in range(1, 13):
+            dia = dia_de_sondagem(ano, mes)
+            if dia > hoje:
+                return None
+            resultado = consultar(dia)
+            if sem_edicao(resultado):
+                continue
+            if resultado.get("error") or "edicao" not in resultado:
+                return None
+            if resultado["edicao"]:
+                indice = max(ano * 12 + mes - 1 - folga_meses, primeiro_ano * 12)
+                return dt.date(indice // 12, indice % 12 + 1, 1)
+    return None
+
+
 def intervalo_disponivel(slug, inicio, fim, limites):
     """O índice local confirmado nunca é invalidado por um card mais antigo do portal."""
     ano = limites.get("primeiro_ano_calendario")
     ultima = limites.get("ultima_circulacao")
     inicio_disponivel = dt.date(ano, 1, 1) if ano else inicio
+    if limites.get("inicio_sondado"):
+        inicio_disponivel = dt.date.fromisoformat(limites["inicio_sondado"])
     fim_disponivel = dt.date.fromisoformat(ultima) if ultima else fim
     conhecidos = []
     pasta = os.path.join(RAIZ, "_indice", slug)
@@ -192,9 +239,24 @@ def intervalo_disponivel(slug, inicio, fim, limites):
     return max(inicio, inicio_disponivel), min(fim, fim_disponivel)
 
 
+def consultar_calendario(opener, url, token, dia, sufixo, limite):
+    """Uma consulta ao calendário público: a edição normal (sufixo "") ou a extra ("/extra")."""
+    dados = urllib.parse.urlencode({"calendar[day]": dia.day, "calendar[month]": dia.month,
+            "calendar[year]": dia.year, "calendar[_token]": token}).encode()
+    limite.esperar()
+    req = urllib.request.Request(url.rstrip("/") + "/materia/calendario" + sufixo,
+                                 data=dados, headers={"User-Agent": UA})
+    try:
+        with opener.open(req, timeout=90) as r:
+            return json.load(r)
+    except Exception as e:
+        return {"error": str(e)}
+
+
 def edicoes_historicas(slug, url, inicio, fim, limite, total=None):
     """Consulta o mesmo formulário e os mesmos endpoints usados pelo calendário público."""
     limites_cache = os.path.join(RAIZ, "_indice", "_limites", slug + ".json")
+    limites_anteriores = {}
     if os.path.exists(limites_cache):
         with open(limites_cache, encoding="utf-8") as f:
             limites_anteriores = json.load(f)
@@ -211,6 +273,15 @@ def edicoes_historicas(slug, url, inicio, fim, limite, total=None):
     if not token:
         raise RuntimeError("formulário do calendário sem token CSRF")
     limites = limites_da_pagina(slug, url, pagina)
+    # A primeira edição não muda: sonda uma vez e reaproveita nas execuções seguintes.
+    sondado = limites_anteriores.get("inicio_sondado")
+    if not sondado and limites.get("primeiro_ano_calendario") and inicio < dt.date.today():
+        def consultar(dia):
+            return consultar_calendario(opener, url, html.unescape(token.group(1)), dia, "", limite)
+        achado = inicio_sondado(limites["primeiro_ano_calendario"], consultar, dt.date.today())
+        sondado = achado.isoformat() if achado else None
+    if sondado:
+        limites["inicio_sondado"] = sondado
     guardar_limites(slug, limites)
     inicio, fim = intervalo_disponivel(slug, inicio, fim, limites)
     if inicio > fim:
@@ -226,17 +297,10 @@ def edicoes_historicas(slug, url, inicio, fim, limite, total=None):
         else:
             edicoes = []
             consulta_completa = True
-            dados = urllib.parse.urlencode({"calendar[day]": dia.day, "calendar[month]": dia.month,
-                    "calendar[year]": dia.year, "calendar[_token]": html.unescape(token.group(1))}).encode()
             for sufixo in ("", "/extra"):
-                limite.esperar()
-                req = urllib.request.Request(url.rstrip("/") + "/materia/calendario" + sufixo,
-                                             data=dados, headers={"User-Agent": UA})
-                try:
-                    with opener.open(req, timeout=90) as r:
-                        resultado = json.load(r)
-                except Exception as e:
-                    resultado = {"error": str(e)}
+                resultado = consultar_calendario(opener, url, html.unescape(token.group(1)), dia, sufixo, limite)
+                if sem_edicao(resultado):
+                    continue  # dia sem edição: entra no cache como lista vazia e não é consultado de novo
                 if resultado.get("error") or "edicao" not in resultado:
                     consulta_completa = False
                     n_falhas += 1
