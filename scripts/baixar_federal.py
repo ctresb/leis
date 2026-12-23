@@ -2,6 +2,9 @@
 
 Índice: listas do Senado em federal/_indice/*.json.
 Texto: versão compilada vigente ("Current") quando existe; senão Original antes de Intermediate.
+Os candidatos são tentados em ordem: corpo que é só retificação, promulgação de partes vetadas ou
+republicação parcial nunca é aceito como texto da norma — passa-se ao próximo candidato.
+O binário sai de /api/public/binario/: o contentUrl anunciado (/api/binario/) responde 404.
 Decretos com apenas errata ou sem artigo próprio ficam pendentes de revisão da íntegra.
 Retomável: pula normas cujo .md já existe. HTML bruto fica em federal/_fonte (gzip).
 
@@ -228,21 +231,99 @@ def como_lista(v):
     return v if isinstance(v, list) else [v]
 
 
-def escolher_texto(meta):
+def candidatos_texto(meta):
+    """Encodings HTML em ordem de preferência; quem chama tenta um por um."""
     encs = [
         e
         for e in como_lista(meta.get("encoding"))
         if isinstance(e, dict) and e.get("contentUrl") and "html" in (e.get("encodingFormat") or "text/html")
     ]
-    if not encs:
+    # mais recente primeiro dentro de cada versão; Current, depois Original, depois o resto
+    encs = sorted(encs, key=lambda e: e.get("datePublished") or "", reverse=True)
+    ordem = {"Current": 0, "Original": 1}
+    return sorted(encs, key=lambda e: ordem.get(e.get("version"), 2))
+
+
+def escolher_texto(meta):
+    candidatos = candidatos_texto(meta)
+    return candidatos[0] if candidatos else None
+
+
+def url_binario(enc):
+    # o contentUrl da API aponta para /api/binario/, que responde 404; o público é /api/public/binario/
+    return enc["contentUrl"].replace("/api/binario/", "/api/public/binario/")
+
+
+# Rótulo de artigo no início da linha, depois de tirar a marcação Markdown: «Art. 1º»,
+# «**Art**. 1º», «Artigo 1.º», «Art. único» e o «Art. l97» com letra l no lugar do 1.
+RE_ROTULO_ARTIGO = re.compile(r"^[ \t>]*(?:Artigo|Art\.?)\s*[.º°o]*\s*(\d[\d.]*|[lI]\d+|[úu]nico)", re.I | re.M)
+ASPAS = ('"', "“", "”", "'", "‘", "«")
+# Sinais de documento que não é a norma: errata, promulgação de partes vetadas, republicação parcial.
+RE_MARCADOR_PARCIAL = re.compile(
+    r"^[ \t]*RETIFICA[ÇC][ÃA]O\b"
+    r"|\bonde\s+se\s+l[êe]"
+    r"|\bleia-se\b"
+    # a frase da promulgação das partes vetadas — não o link «Promulgação partes vetadas» do
+    # Planalto, nem o «promulgo, nos termos do § 5º» da lei inteira promulgada após veto total
+    r"|\bseguintes?\s+partes?\s+vetad",
+    re.I | re.M)
+# Republicação: a integral também traz o aviso («REPUBLICAÇÃO», «republica-se por ter saído com
+# incorreção»). Só é parcial quando não sobra artigo próprio nenhum (ex.: republica só os anexos).
+RE_MARCADOR_REPUBLICACAO = re.compile(
+    r"^[ \t]*REPUBLICA[ÇC][ÃA]O\b|\brepublica-se\b|\brepublicad[oa]s?\s+por\s+ter", re.I | re.M)
+
+
+def sem_markup(corpo):
+    return re.sub(r"[*_`\\]", "", corpo)
+
+
+def artigos_proprios(corpo):
+    """Rótulos de artigo próprios (fora de citação entre aspas) do corpo em Markdown.
+
+    Devolve {"rotulos": total, "distintos": números distintos, "primeiro": posição no texto
+    sem marcação, ou None}. Linha que começa por aspas cita artigo de outra norma (ou o texto
+    vetado que se promulga) e não conta.
+    """
+    limpo = sem_markup(corpo)
+    numeros, primeiro, total = set(), None, 0
+    for m in RE_ROTULO_ARTIGO.finditer(limpo):
+        if m.group(0).lstrip(" \t>").startswith(ASPAS):
+            continue
+        inicio = limpo.rfind("\n", 0, m.start()) + 1
+        if limpo[inicio:m.start()].strip(" \t>").startswith(ASPAS):
+            continue
+        rotulo = m.group(1).lower().replace(".", "")
+        rotulo = "1" if rotulo[0] in "úu" else re.sub(r"^[li]", "1", rotulo)
+        total += 1
+        numeros.add(rotulo)
+        if primeiro is None:
+            primeiro = m.start()
+    # «sequencia»: maior k com os artigos 1..k todos presentes (mede a íntegra sem contar remissões)
+    inteiros = {int(n) for n in (re.sub(r"\D.*", "", x) for x in numeros) if n}
+    sequencia = 0
+    while sequencia + 1 in inteiros:
+        sequencia += 1
+    return {"rotulos": total, "distintos": len(numeros), "sequencia": sequencia, "primeiro": primeiro}
+
+
+def motivo_texto_parcial(corpo):
+    """Recusa, para qualquer tipo, o corpo que é só retificação/veto/republicação parcial.
+
+    O sinal tem de vir antes do primeiro artigo próprio (ou não haver artigo próprio): uma
+    errata anexada depois da norma completa não torna o texto avulso.
+    """
+    limpo = sem_markup(corpo)
+    m = RE_MARCADOR_PARCIAL.search(limpo)
+    art = artigos_proprios(corpo)
+    if not m:
+        if art["distintos"] == 0 and RE_MARCADOR_REPUBLICACAO.search(limpo):
+            return "Republicação parcial, não a norma; buscar a versão integral"
         return None
-    atual = [e for e in encs if e.get("version") == "Current"]
-    if atual:
-        return atual[0]
-    originais = [e for e in encs if e.get('version') == 'Original']
-    if originais:
-        return sorted(originais, key=lambda e: e.get('datePublished') or '')[-1]
-    return sorted(encs, key=lambda e: e.get("datePublished") or "")[-1]
+    if art["primeiro"] is not None and art["primeiro"] < m.start():
+        return None
+    if re.search(r"vetad|promulgo", m.group(), re.I):
+        return "Promulgação de partes vetadas, não a norma; buscar a versão integral"
+    return "Documento de retificação avulsa; buscar a versão integral da norma"
 
 
 def motivo_texto_parcial_decreto(tipo, corpo):
@@ -255,6 +336,9 @@ def motivo_texto_parcial_decreto(tipo, corpo):
     # documento que começa como retificação, mesmo quando cita um artigo inteiro.
     if errata and (not artigo or errata.start() < artigo.start()):
         return "Documento de retificação avulsa; buscar a versão integral da norma"
+    parcial = motivo_texto_parcial(corpo)
+    if parcial:
+        return parcial
     if not artigo:
         return "Sem artigo normativo próprio; íntegra/comando decisório exige revisão específica"
     return None
@@ -262,6 +346,33 @@ def motivo_texto_parcial_decreto(tipo, corpo):
 
 def yaml_str(v):
     return json.dumps(v if v is not None else "", ensure_ascii=False)
+
+
+def corpo_de_encoding(enc):
+    """Baixa o binário público de um encoding e converte para Markdown.
+
+    Devolve (url, bruto, corpo, motivo): bruto None quando o binário não veio (motivo = HTTP);
+    motivo preenchido quando veio mas não há corpo aproveitável.
+    """
+    url = url_binario(enc)
+    st, html = http_get(url, "text/html")
+    if st != 200 or not html:
+        return url, None, None, st
+    # Algumas publicações vêm em PDF apesar do encoding anunciado como HTML pela API.
+    if html.startswith(b"%PDF"):
+        _, texto = extrair_texto(html, url)
+        if re.search(r"\bArt\.?\s*\d", texto, re.I):
+            corpo = texto_pdf_para_md(texto)
+        else:
+            reconhecido = ocr_pdf(html)
+            if not re.search(r"\bArt\.?\s*\d", reconhecido, re.I):
+                return url, html, None, "PDF sem corpo normativo extraível; OCR não recuperou artigos"
+            corpo = AVISO_OCR + texto_pdf_para_md(reconhecido)
+    else:
+        corpo = convert(html.decode("utf-8"))
+    if not corpo.strip() or "\x00" in corpo:
+        return url, html, None, "corpo vazio ou contém NUL; fonte preservada"
+    return url, html, corpo, None
 
 
 def processar(d, *, revisao_identidade=False):
@@ -280,50 +391,39 @@ def processar(d, *, revisao_identidade=False):
     if urn != info["urn"]:
         return "sem_texto", info["slug"], {"id": d["id"], "norma": d["norma"], "urn": urn,
                                            "urn_esperada": info["urn"], "motivo": "URN oficial divergente; equivalência requer revisão"}
-    enc = escolher_texto(meta)
-    if not enc:
+    candidatos = candidatos_texto(meta)
+    if not candidatos:
         return "sem_texto", info["slug"], {"id": d["id"], "norma": d["norma"], "urn": urn}
 
-    url = enc["contentUrl"].replace("/api/binario/", "/api/public/binario/")
-    st, html = http_get(url, "text/html")
-    if st != 200 or not html:
-        return "sem_texto", info["slug"], {"id": d["id"], "norma": d["norma"], "urn": urn, "url": url, "http": st}
-
-    os.makedirs(os.path.dirname(info["fonte"]), exist_ok=True)
-    with gzip.open(info["fonte"], "wb") as f:
-        f.write(html)
-
-    # Algumas publicações vêm em PDF apesar do encoding anunciado como HTML pela API.
-    if html.startswith(b"%PDF"):
-        _, texto = extrair_texto(html, url)
-        if not re.search(r"\bArt\.?\s*\d", texto, re.I):
-            reconhecido = ocr_pdf(html)
-            if re.search(r"\bArt\.?\s*\d", reconhecido, re.I):
-                texto = reconhecido
-                corpo = AVISO_OCR + texto_pdf_para_md(texto)
-            else:
-                return "sem_texto", info["slug"], {"id": d["id"], "norma": d["norma"], "urn": urn,
-                                                   "url": url, "motivo": "PDF sem corpo normativo extraível; OCR não recuperou artigos"}
-        else:
-            corpo = texto_pdf_para_md(texto)
-    else:
-        html_texto = html.decode("utf-8")
-        corpo = convert(html_texto)
-        if d["tipo"] == "DEC-n":
+    recusa = None
+    for enc in candidatos:
+        url, html, corpo, motivo = corpo_de_encoding(enc)
+        base = {"id": d["id"], "norma": d["norma"], "urn": urn, "url": url}
+        if html is None:
+            recusa = {**base, "http": motivo}
+            continue
+        os.makedirs(os.path.dirname(info["fonte"]), exist_ok=True)
+        with gzip.open(info["fonte"], "wb") as f:
+            f.write(html)
+        if motivo:
+            recusa = {**base, "motivo": motivo}
+            continue
+        if d["tipo"] == "DEC-n" and not html.startswith(b"%PDF"):
             parsed = Visivel()
-            parsed.feed(html_texto)
+            parsed.feed(html.decode("utf-8"))
             ausente = anexo_proprio_ausente(corpo, parsed)
             if parsed.visual or ausente:
-                return "sem_texto", info["slug"], {"id": d["id"], "norma": d["norma"], "urn": urn,
-                    "url": url, "motivo": "Conteúdo visual exige validação" if parsed.visual else "Anexo próprio ausente do HTML",
+                return "sem_texto", info["slug"], {**base,
+                    "motivo": "Conteúdo visual exige validação" if parsed.visual else "Anexo próprio ausente do HTML",
                     "elementos_visuais": parsed.visual, "evidencia_anexo": ausente}
-    if not corpo.strip() or "\x00" in corpo:
-        return "sem_texto", info["slug"], {"id": d["id"], "norma": d["norma"], "urn": urn,
-                                           "url": url, "motivo": "corpo vazio ou contém NUL; fonte preservada"}
-    parcial = motivo_texto_parcial_decreto(d["tipo"], corpo)
-    if parcial:
-        return "sem_texto", info["slug"], {"id": d["id"], "norma": d["norma"], "urn": urn,
-                                           "url": url, "motivo": parcial}
+        # retificação, partes vetadas ou republicação parcial nunca viram o corpo da norma
+        parcial = motivo_texto_parcial(corpo) or motivo_texto_parcial_decreto(d["tipo"], corpo)
+        if parcial:
+            recusa = {**base, "motivo": parcial, "versao": enc.get("version")}
+            continue
+        break
+    else:
+        return "sem_texto", info["slug"], recusa
     epigrafe_pendente = d["tipo"] == "DEC-n" and not extrair_epigrafe_decreto(corpo)
     if epigrafe_pendente and not revisao_identidade:
         return "sem_texto", info["slug"], {"id": d["id"], "norma": d["norma"], "urn": urn,
